@@ -63,7 +63,11 @@ export function createContext(log: (msg: string) => void): TestContext {
     },
 
     async scanTarget(timeoutMs = TestConfig.SCAN_TIMEOUT_MS) {
-      const devices: BLEDevice[] = await SensorController.Instance.scanOnce(timeoutMs);
+      const devices: BLEDevice[] = await withTimeout(
+        SensorController.Instance.scanOnce(timeoutMs),
+        timeoutMs + 5000,
+        'scanOnce',
+      );
       return devices.find((d) => TestConfig.matchesTarget(d));
     },
 
@@ -81,7 +85,11 @@ export function createContext(log: (msg: string) => void): TestContext {
     },
 
     async scanKnownDevices(timeoutMs = TestConfig.SCAN_TIMEOUT_MS) {
-      const devices: BLEDevice[] = await SensorController.Instance.scanOnce(timeoutMs);
+      const devices: BLEDevice[] = await withTimeout(
+        SensorController.Instance.scanOnce(timeoutMs),
+        timeoutMs + 5000,
+        'scanOnce',
+      );
       return devices.filter((d) => TestConfig.matchesKnownDevice(d));
     },
 
@@ -115,7 +123,7 @@ export function createContext(log: (msg: string) => void): TestContext {
       return profiles;
     },
 
-    async prepare(profile) {
+    async connect(profile) {
       if (!profile.isReady) {
         const ok = await withTimeout(
           profile.connect(),
@@ -125,6 +133,10 @@ export function createContext(log: (msg: string) => void): TestContext {
         ctx.assert(ok, 'connect() returned false');
         await ctx.waitFor(() => profile.isReady, TestConfig.READY_TIMEOUT_MS, 'device Ready');
       }
+    },
+
+    async prepare(profile) {
+      await ctx.connect(profile);
       if (!profile.hasInited) {
         const ok = await withTimeout(
           profile.init(

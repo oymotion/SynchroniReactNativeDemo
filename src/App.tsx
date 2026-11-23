@@ -56,7 +56,7 @@ export default function App() {
         { paddingTop: Platform.OS === 'android' ? StatusBar.currentHeight : 0 },
       ]}
     >
-      <StatusBar barStyle="light-content" backgroundColor="#000000" />
+      <StatusBar barStyle="light-content" backgroundColor="#3F4167" />
       <View style={styles.body}>
         <View style={tab === 'devices' ? styles.visible : styles.hidden}>
           <DeviceScreen visible={tab === 'devices'} />
@@ -95,7 +95,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   container: {
-    backgroundColor: '#000000',
+    backgroundColor: '#3F4167',
     flex: 1,
   },
   hidden: {
@@ -103,7 +103,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   tabBar: {
-    backgroundColor: '#1c1c1e',
+    backgroundColor: '#3F4167',
     borderTopColor: '#38383a',
     borderTopWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',

@@ -1469,6 +1469,7 @@ PODS:
     - ReactCommon/turbomodule/bridging
     - ReactCommon/turbomodule/core
     - ReactNativeDependencies
+    - RNWorklets
     - Yoga
   - React-NativeModulesApple (0.86.2):
     - hermes-engine
@@ -2274,7 +2275,7 @@ SPEC CHECKSUMS:
   React-microtasksnativemodule: f413ee411341fb3c34d20e85e9f6f524921fab15
   React-mutationobservernativemodule: 58f6d2adf7d98e72b241608dfa2ddce414d2a4e7
   react-native-document-picker: c3a7536f3ee52525b4714c3720537f941d0cb094
-  react-native-synchronisdk: 63a58874ab1f11f6e87384cfe1ba8f5cb121377e
+  react-native-synchronisdk: 60f2c8f11b367a64680af5650136386669dc5b36
   React-NativeModulesApple: 167e532fb9bae30f3c66636b8ee0092bab263667
   React-networking: 89f6b69755a3176f30e56ba1ba8e214b1518ecfb
   React-oscompat: db6675ddaef3bddd1b41533627f3d26ec710c05f

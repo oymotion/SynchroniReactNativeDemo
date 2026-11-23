@@ -69,7 +69,7 @@ export function Checkbox({
 
 const styles = StyleSheet.create({
   button: {
-    backgroundColor: '#2c2c2e',
+    backgroundColor: '#3F4167',
     borderColor: '#48484a',
     borderRadius: 4,
     borderWidth: 1,
@@ -78,7 +78,7 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   buttonDisabled: {
-    backgroundColor: '#1c1c1e',
+    backgroundColor: '#3F4167',
   },
   buttonText: {
     color: '#e5e5ea',

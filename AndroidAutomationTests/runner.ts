@@ -1,6 +1,24 @@
 import { createContext, SkipError } from './context';
 import type { TestCase, TestResult } from './types';
 
+/** 用例级看门狗超时（毫秒）：兜底防止某个原生 Promise 永不 settle 导致用例无限挂起。
+ *  取较大值（20 分钟）以覆盖 BATT-FUNC-002（15 分钟）这类长用例；各步骤自身的 withTimeout
+ *  负责快速失败，这里只做最后的保底。 */
+const CASE_TIMEOUT_MS = 20 * 60 * 1000;
+
+async function withCaseTimeout<T>(p: Promise<T>, ms: number, id: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`case timeout: ${id} (${ms}ms)`)), ms);
+  });
+  try {
+    return await Promise.race([p, timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    p.catch(() => {});
+  }
+}
+
 /** 执行单个 auto 用例；semi-auto/manual 由 UI 走步骤引导，runner 仅返回 PENDING 占位。 */
 export async function runCase(
   tc: TestCase,
@@ -25,7 +43,7 @@ export async function runCase(
   }
 
   try {
-    const detail = await tc.run(createContext(log));
+    const detail = await withCaseTimeout(tc.run(createContext(log)), CASE_TIMEOUT_MS, tc.id);
     return { ...base, verdict: 'PASS', detail: detail || 'OK' };
   } catch (e) {
     if (e instanceof SkipError) {

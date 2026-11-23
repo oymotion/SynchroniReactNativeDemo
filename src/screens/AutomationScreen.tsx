@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   FlatList,
   Modal,
   ScrollView,
@@ -40,12 +41,18 @@ export default function AutomationScreen({ visible }: { visible: boolean }) {
   const [results, setResults] = useState<Record<string, TestResult>>({});
   const [logs, setLogs] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [runningId, setRunningId] = useState<string | null>(null);
   const [active, setActive] = useState<TestCase | null>(null);
   const [reportPath, setReportPath] = useState<string>('');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [deviceOnly, setDeviceOnly] = useState(false);
+  const [jumpOpen, setJumpOpen] = useState(false);
+  const [selectedChapter, setSelectedChapter] = useState<string | null>(null);
 
   const scrollRef = useRef<ScrollView>(null);
+  const listRef = useRef<FlatList<ListItem>>(null);
+  const headerH = useRef(30);
+  const caseH = useRef(52);
 
   const appendLog = (msg: string) => {
     setLogs((prev) => [...prev, msg]);
@@ -73,6 +80,38 @@ export default function AutomationScreen({ visible }: { visible: boolean }) {
     return out;
   }, [collapsed, deviceOnly]);
 
+  const chapters = useMemo(() => {
+    const list: { chapter: string; index: number }[] = [];
+    items.forEach((it, i) => {
+      if (it.kind === 'header') {
+        list.push({ chapter: it.chapter, index: i });
+      }
+    });
+    return list;
+  }, [items]);
+
+  const getItemLayout = (data: ArrayLike<ListItem> | null | undefined, index: number) => {
+    let offset = 0;
+    for (let i = 0; i < index; i++) {
+      offset += data?.[i]?.kind === 'header' ? headerH.current : caseH.current;
+    }
+    const length = data?.[index]?.kind === 'header' ? headerH.current : caseH.current;
+    return { length, offset, index };
+  };
+
+  const jumpToChapter = (chapter: string | null) => {
+    setJumpOpen(false);
+    setSelectedChapter(chapter);
+    if (!chapter) {
+      listRef.current?.scrollToOffset({ offset: 0, animated: true });
+      return;
+    }
+    const target = chapters.find((c) => c.chapter === chapter);
+    if (target) {
+      listRef.current?.scrollToIndex({ index: target.index, animated: true, viewPosition: 0 });
+    }
+  };
+
   const stats = useMemo(() => {
     let pass = 0;
     let fail = 0;
@@ -94,11 +133,16 @@ export default function AutomationScreen({ visible }: { visible: boolean }) {
 
   const runSingle = async (tc: TestCase) => {
     setBusy(true);
+    setRunningId(tc.id);
     appendLog(`>>> ${tc.id} ${tc.title}`);
-    const r = await runCase(tc, logFn);
-    setResult(r);
-    appendLog(`<<< ${tc.id} -> ${r.verdict}: ${r.detail}`);
-    setBusy(false);
+    try {
+      const r = await runCase(tc, logFn);
+      setResult(r);
+      appendLog(`<<< ${tc.id} -> ${r.verdict}: ${r.detail}`);
+    } finally {
+      setRunningId(null);
+      setBusy(false);
+    }
   };
 
   const runAllAuto = async () => {
@@ -177,6 +221,9 @@ export default function AutomationScreen({ visible }: { visible: boolean }) {
       return (
         <TouchableOpacity
           style={styles.header}
+          onLayout={(e) => {
+            headerH.current = e.nativeEvent.layout.height;
+          }}
           onPress={() =>
             setCollapsed((prev) => ({
               ...prev,
@@ -194,9 +241,13 @@ export default function AutomationScreen({ visible }: { visible: boolean }) {
     const tc = item.tc;
     const r = results[tc.id];
     const verdict = r?.verdict ?? 'PENDING';
+    const isRunning = runningId === tc.id;
     return (
       <TouchableOpacity
         style={styles.row}
+        onLayout={(e) => {
+          caseH.current = e.nativeEvent.layout.height;
+        }}
         onPress={() => {
           if (tc.mode === 'auto') {
             void runSingle(tc);
@@ -219,9 +270,16 @@ export default function AutomationScreen({ visible }: { visible: boolean }) {
           <Text style={styles.badge}>
             {tc.priority}/{MODE_LABEL[tc.mode]}
           </Text>
-          <Text style={[styles.verdict, { color: VERDICT_COLOR[verdict] }]}>
-            {verdict}
-          </Text>
+          {isRunning ? (
+            <View style={styles.running}>
+              <ActivityIndicator size="small" color="#0a84ff" />
+              <Text style={[styles.verdict, { color: '#0a84ff' }]}>RUNNING</Text>
+            </View>
+          ) : (
+            <Text style={[styles.verdict, { color: VERDICT_COLOR[verdict] }]}>
+              {verdict}
+            </Text>
+          )}
         </View>
       </TouchableOpacity>
     );
@@ -229,6 +287,12 @@ export default function AutomationScreen({ visible }: { visible: boolean }) {
 
   return (
     <View style={styles.container}>
+      <View style={styles.jumpBar}>
+        <TouchableOpacity style={styles.jumpBtn} onPress={() => setJumpOpen(true)}>
+          <Text style={styles.jumpText}>跳转模块：{selectedChapter ?? '全部'}</Text>
+          <Text style={styles.jumpCaret}>▾</Text>
+        </TouchableOpacity>
+      </View>
       <View style={styles.toolbar}>
         <TouchableOpacity
           style={[styles.btn, busy && styles.btnDisabled]}
@@ -255,9 +319,11 @@ export default function AutomationScreen({ visible }: { visible: boolean }) {
       </Text>
 
       <FlatList
+        ref={listRef}
         data={items}
         keyExtractor={(item) => (item.kind === 'header' ? `h-${item.chapter}` : `c-${item.tc.id}`)}
         renderItem={renderRow}
+        getItemLayout={getItemLayout}
         style={styles.list}
       />
 
@@ -327,15 +393,78 @@ export default function AutomationScreen({ visible }: { visible: boolean }) {
           </View>
         </View>
       </Modal>
+
+      <Modal
+        visible={jumpOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setJumpOpen(false)}
+      >
+        <View style={styles.jumpModalWrap}>
+          <TouchableOpacity
+            style={StyleSheet.absoluteFill}
+            activeOpacity={1}
+            onPress={() => setJumpOpen(false)}
+          />
+          <View style={styles.jumpModalCard}>
+            <ScrollView>
+              <TouchableOpacity style={styles.jumpItem} onPress={() => jumpToChapter(null)}>
+                <Text style={styles.jumpItemText}>全部模块</Text>
+              </TouchableOpacity>
+              {chapters.map((c) => (
+                <TouchableOpacity
+                  key={c.chapter}
+                  style={styles.jumpItem}
+                  onPress={() => jumpToChapter(c.chapter)}
+                >
+                  <Text style={styles.jumpItemText}>{c.chapter}</Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#000000' },
+  container: { flex: 1, backgroundColor: '#3F4167' },
+  jumpBar: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: '#38383a',
+  },
+  jumpBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#2c2c2e',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  jumpText: { color: '#ffffff', fontSize: 13, fontWeight: '600' },
+  jumpCaret: { color: '#0a84ff', fontSize: 14, fontWeight: '700' },
+  jumpModalWrap: { flex: 1, justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.6)' },
+  jumpModalCard: {
+    backgroundColor: '#1c1c1e',
+    margin: 24,
+    borderRadius: 12,
+    paddingVertical: 8,
+    maxHeight: '70%',
+  },
+  jumpItem: {
+    paddingHorizontal: 12,
+    paddingVertical: 13,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: '#2c2c2e',
+  },
+  jumpItemText: { color: '#e5e5ea', fontSize: 14 },
   toolbar: { flexDirection: 'row', padding: 8, gap: 8 },
   btn: {
-    backgroundColor: '#1c1c1e',
+    backgroundColor: '#3F4167',
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: 8,
@@ -384,6 +513,7 @@ const styles = StyleSheet.create({
   rowRight: { alignItems: 'flex-end' },
   badge: { color: '#8e8e93', fontSize: 10 },
   verdict: { fontSize: 12, fontWeight: '700', marginTop: 2 },
+  running: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 },
   logPanel: { height: 160, borderTopWidth: StyleSheet.hairlineWidth, borderColor: '#38383a' },
   logTitle: { color: '#0a84ff', fontSize: 12, padding: 8 },
   logScroll: { paddingHorizontal: 8 },

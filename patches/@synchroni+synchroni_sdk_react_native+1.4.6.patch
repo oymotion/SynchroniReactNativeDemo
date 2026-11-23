@@ -1,0 +1,14 @@
+diff --git a/node_modules/@synchroni/synchroni_sdk_react_native/react-native-synchronisdk.podspec b/node_modules/@synchroni/synchroni_sdk_react_native/react-native-synchronisdk.podspec
+index bf2d07e..72b12f7 100644
+--- a/node_modules/@synchroni/synchroni_sdk_react_native/react-native-synchronisdk.podspec
++++ b/node_modules/@synchroni/synchroni_sdk_react_native/react-native-synchronisdk.podspec
+@@ -8,7 +8,8 @@ folly_compiler_flags = '-DFOLLY_NO_CONFIG -DFOLLY_MOBILE=1 -DFOLLY_USE_LIBCPP=1
+ # the package installed. Probe the app/dev-repo node_modules relative to this
+ # podspec (autolinking then contributes the RNWorklets pod).
+ worklets_candidates = [
+-  File.join(__dir__, "..", "react-native-worklets"),             # installed app node_modules
++  File.join(__dir__, "..", "..", "react-native-worklets"),      # hoisted app node_modules (scoped pkg: ../.. reaches node_modules/)
++  File.join(__dir__, "..", "react-native-worklets"),            # unscoped-sibling fallback
+   File.join(__dir__, "example", "node_modules", "react-native-worklets"), # dev repo workspace
+ ]
+ worklets_path = worklets_candidates.find { |p| File.exist?(File.join(p, "RNWorklets.podspec")) }

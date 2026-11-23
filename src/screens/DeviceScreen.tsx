@@ -322,7 +322,7 @@ const styles = StyleSheet.create({
     marginVertical: 4,
   },
   container: {
-    backgroundColor: '#000000',
+    backgroundColor: '#3F4167',
     flex: 1,
   },
   content: {

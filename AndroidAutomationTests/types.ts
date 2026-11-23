@@ -32,6 +32,8 @@ export interface TestContext {
   requireKnownDevices(): Promise<SensorProfile[]>;
   /** 确保连接 Ready 且已 init。 */
   prepare(profile: SensorProfile): Promise<void>;
+  /** 仅连接并等待 Ready（不 init）。用于 fetchDeviceInfo 等只需链路 up 的用例。 */
+  connect(profile: SensorProfile): Promise<void>;
   /** 确保已起流，捕获第一包数据并返回 clone（供访问器/边界用例）。 */
   captureBatch(profile: SensorProfile, timeoutMs?: number): Promise<SensorData>;
   /** 拉取设备能力信息。 */

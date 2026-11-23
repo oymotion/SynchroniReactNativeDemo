@@ -27,19 +27,49 @@ export const miscCases: TestCase[] = [
   },
   {
     id: 'MISC-FUNC-002',
-    title: 'getDeviceInfo 缓存读取',
+    title: 'getDeviceInfo 缓存读取（不连设备）',
     chapter: '10_底层接口与边界补充',
     priority: 'P1',
     mode: 'auto',
     run: async (ctx) => {
+      // 重置控制器，清空 profile 与 DeviceInfo 缓存，确保从「无缓存」的干净状态开始
+      await SensorController.Instance.terminate();
+      ctx.log('[MISC-FUNC-002] 控制器已重置，缓存已清空');
+
       const p = await ctx.requireTarget();
       ctx.assert(!!p, '目标设备未找到');
-      await ctx.prepare(p!);
-      await p!.fetchDeviceInfo();
-      const info = p!.getDeviceInfo();
-      ctx.assert(!!info, 'getDeviceInfo 应返回缓存');
+
+      // 1. 无缓存 → undefined
+      const before = p!.getDeviceInfo();
+      ctx.log(
+        `[MISC-FUNC-002] 触发前 getDeviceInfo() = ${
+          before === undefined ? 'undefined' : `非预期内容(${before.ModelName})`
+        }`,
+      );
+      ctx.assert(before === undefined, `无缓存时 getDeviceInfo 应返回 undefined，实际=${before}`);
+
+      // 2. 连接（仅链路 up，不 init；fetchDeviceInfo 无需 init）
+      await ctx.connect(p!);
+
+      // 3. 触发：fetchDeviceInfo 刷新缓存
+      const info = await ctx.fetchDeviceInfo(p!);
+      ctx.assert(!!info, 'fetchDeviceInfo 返回 undefined');
+      ctx.log(`[MISC-FUNC-002] fetchDeviceInfo -> model=${info!.ModelName} fw=${info!.FirmwareVersion}`);
+
+      // 4. 有内容 + 读取缓存
+      const after = p!.getDeviceInfo();
+      ctx.assert(!!after, 'fetch 后 getDeviceInfo 应返回缓存');
+      ctx.assert(after === info, 'getDeviceInfo 应返回同一缓存对象');
+      ctx.log(
+        `[MISC-FUNC-002] 缓存内容 = model=${after!.ModelName} fw=${after!.FirmwareVersion} hw=${after!.HardwareVersion}`,
+      );
+
+      // 5. 再次读取缓存，验证稳定
+      const again = p!.getDeviceInfo();
+      ctx.assert(again === after, '再次读取应返回同一缓存对象');
+
       await p!.disconnect();
-      return `model=${info!.ModelName}`;
+      return `无缓存(undefined) -> 触发fetch -> 有内容(model=${after!.ModelName}) -> 读取缓存 全链路通过`;
     },
   },
   {

@@ -1,3 +1,4 @@
+import { DataType } from '@synchroni/synchroni_sdk_react_native';
 import type { SensorData, SensorProfile } from '@synchroni/synchroni_sdk_react_native';
 import { TestConfig } from '../TestConfig';
 import type { TestCase } from '../types';
@@ -131,12 +132,76 @@ export const dataflowCases: TestCase[] = [
     run: async (ctx) => {
       const p = await ctx.requireTarget();
       ctx.assert(!!p, '目标设备未找到');
-      const d = await ctx.captureBatch(p!);
-      ctx.assert(d.sampleRate > 0, 'sampleRate 应 >0');
-      ctx.assert(d.channelCount > 0, 'channelCount 应 >0');
-      ctx.assert(d.sampleCount > 0, 'sampleCount 应 >0');
-      await p!.disconnect();
-      return `rate=${d.sampleRate} ch=${d.channelCount} samples=${d.sampleCount}`;
+      await ctx.prepare(p!);
+
+      // 交叉参考 DeviceInfo：各流标称采样率/通道数。
+      const info = await ctx.fetchDeviceInfo(p!);
+
+      // 设备支持 EEG 时确保开启，避免只采到 IMU 单流。
+      if (info && info.EegChannelCount > 0) {
+        try {
+          await p!.setParam('NTF_EEG', 'ON');
+        } catch {
+          // 忽略：可能默认已开或开关名不同。
+        }
+      }
+
+      // 按 dataType 分桶统计各流 sampleRate/channelCount/sampleCount（不跨流混加）。
+      const streams = new Map<number, { rate: number; ch: number; samples: number }>();
+      p!.onSensorNotifyData = (_s, list) => {
+        for (const d of list) {
+          if (!streams.has(d.dataType)) {
+            streams.set(d.dataType, {
+              rate: d.sampleRate,
+              ch: d.channelCount,
+              samples: d.sampleCount,
+            });
+          }
+        }
+      };
+      try {
+        const ok = await p!.startDataNotification();
+        ctx.assert(ok === true, 'startDataNotification 应返回 true');
+        await ctx.sleep(3000);
+      } finally {
+        p!.onSensorNotifyData = () => {};
+        await p!.stopDataNotification();
+        await p!.disconnect();
+      }
+
+      ctx.assert(streams.size > 0, '未收到任何数据流');
+      for (const [dt, s] of streams) {
+        ctx.assert(s.rate > 0, `dataType=${dt} sampleRate 应 >0`);
+        ctx.assert(s.ch > 0, `dataType=${dt} channelCount 应 >0`);
+        ctx.assert(s.samples > 0, `dataType=${dt} sampleCount 应 >0`);
+      }
+
+      // 设备支持 EEG 时单独校验并打印 EEG 元数据。
+      let eegSummary = '';
+      if (info && info.EegChannelCount > 0) {
+        const eeg = streams.get(DataType.NTF_EEG);
+        ctx.assert(
+          !!eeg,
+          `设备支持 EEG 但未收到 EEG 流（收到 dataTypes=[${Array.from(streams.keys()).join(',')}]）`,
+        );
+        ctx.assert(eeg!.rate > 0, `EEG sampleRate 应 >0，实际 ${eeg!.rate}`);
+        ctx.assert(eeg!.ch > 0, `EEG channelCount 应 >0，实际 ${eeg!.ch}`);
+        ctx.assert(eeg!.samples > 0, `EEG sampleCount 应 >0，实际 ${eeg!.samples}`);
+        eegSummary = `EEG(rate=${eeg!.rate},ch=${eeg!.ch},samples=${eeg!.samples})`;
+      }
+
+      const infoSummary = info
+        ? `EEG(ch=${info.EegChannelCount},rate=${info.EegSampleRate},max=${info.EegMaxSampleRate})` +
+          ` EMG(ch=${info.EmgChannelCount},rate=${info.EmgSampleRate})` +
+          ` ACC(ch=${info.AccChannelCount},rate=${info.AccSampleRate})` +
+          ` GYRO(ch=${info.GyroChannelCount},rate=${info.GyroSampleRate})`
+        : 'DeviceInfo=none';
+      const allSummary = Array.from(streams.entries())
+        .sort((a, b) => a[0] - b[0])
+        .map(([dt, s]) => `dt${dt}(rate=${s.rate},ch=${s.ch},samples=${s.samples})`)
+        .join(' ');
+
+      return `${infoSummary}; ${eegSummary}${eegSummary ? '; ' : ''}streams=[${allSummary}]`;
     },
   },
   {
@@ -166,12 +231,50 @@ export const dataflowCases: TestCase[] = [
     run: async (ctx) => {
       const p = await ctx.requireTarget();
       ctx.assert(!!p, '目标设备未找到');
-      const d = await ctx.captureBatch(p!);
-      const arr = d.getChannelData(0);
-      ctx.assert(ArrayBuffer.isView(arr), 'getChannelData 应返回类型化数组');
-      ctx.assert(arr.length === d.sampleCount, `长度应等于 sampleCount (${arr.length} vs ${d.sampleCount})`);
-      await p!.disconnect();
-      return `len=${arr.length}`;
+      await ctx.prepare(p!);
+
+      // 按 dataType 累积批次数与总采样点数，并对每批的每个通道校验
+      // getChannelData 返回类型化数组、且长度 == sampleCount（失败先记录，采集结束后统一断言）。
+      const stats = new Map<number, { ch: number; batches: number; samples: number }>();
+      const failures: string[] = [];
+
+      p!.onSensorNotifyData = (_s, list) => {
+        for (const d of list) {
+          let rec = stats.get(d.dataType);
+          if (!rec) {
+            rec = { ch: d.channelCount, batches: 0, samples: 0 };
+            stats.set(d.dataType, rec);
+          }
+          rec.batches += 1;
+          rec.samples += d.sampleCount;
+          for (let ch = 0; ch < d.channelCount; ch++) {
+            const arr = d.getChannelData(ch);
+            if (!ArrayBuffer.isView(arr)) {
+              failures.push(`dt=${d.dataType} ch=${ch} 非类型化数组`);
+            } else if (arr.length !== d.sampleCount) {
+              failures.push(`dt=${d.dataType} ch=${ch} 长度${arr.length} != sampleCount${d.sampleCount}`);
+            }
+          }
+        }
+      };
+
+      try {
+        const ok = await p!.startDataNotification();
+        ctx.assert(ok === true, 'startDataNotification 应返回 true');
+        await ctx.sleep(3000);
+      } finally {
+        p!.onSensorNotifyData = () => {};
+        await p!.stopDataNotification();
+        await p!.disconnect();
+      }
+
+      ctx.assert(stats.size > 0, '未收到任何数据流');
+      ctx.assert(failures.length === 0, failures.join('; '));
+
+      const parts = Array.from(stats.entries())
+        .sort((a, b) => a[0] - b[0])
+        .map(([dt, s]) => `dt${dt}(ch=${s.ch},batches=${s.batches},samples=${s.samples})`);
+      return `checked=${parts.join(' ')}`;
     },
   },
   {
@@ -201,12 +304,66 @@ export const dataflowCases: TestCase[] = [
     run: async (ctx) => {
       const p = await ctx.requireTarget();
       ctx.assert(!!p, '目标设备未找到');
-      const d = await ctx.captureBatch(p!);
-      ctx.assert(typeof d.isDataValid() === 'boolean', 'isDataValid 应返回 boolean');
-      ctx.assert(d.isDataValid() === true, '当前批次应有效');
-      ctx.assert(d.isDataValid(d.channelCount, 0) === false, '越界应返回 false');
-      await p!.disconnect();
-      return 'ok';
+      await ctx.prepare(p!);
+
+      const stats = new Map<number, { ch: number; batches: number; samples: number }>();
+      const failures: string[] = [];
+      let firstBatch: SensorData | undefined;
+      let stale = false;
+
+      p!.onSensorNotifyData = (_s, list) => {
+        for (const d of list) {
+          if (!firstBatch) firstBatch = d; // 原始引用（不 clone），用于验证被后续数据覆盖后 stale
+
+          let rec = stats.get(d.dataType);
+          if (!rec) {
+            rec = { ch: d.channelCount, batches: 0, samples: 0 };
+            stats.set(d.dataType, rec);
+          }
+          rec.batches += 1;
+          rec.samples += d.sampleCount;
+
+          // 新鲜批次整批有效
+          if (d.isDataValid() !== true) {
+            failures.push(`dt=${d.dataType}: 新鲜批次 isDataValid() 应为 true`);
+          }
+          // 每个启用通道的槽位有效（覆盖多通道）
+          for (let ch = 0; ch < d.channelCount; ch++) {
+            if (d.isChannelEnabled(ch) && d.isDataValid(ch, 0) !== true) {
+              failures.push(`dt=${d.dataType} ch=${ch}: 启用通道槽位应有效`);
+            }
+          }
+          // 越界通道/采样点应 false
+          if (d.isDataValid(d.channelCount, 0) !== false) {
+            failures.push(`dt=${d.dataType}: isDataValid(channelCount,0) 应 false`);
+          }
+          if (d.isDataValid(0, d.sampleCount) !== false) {
+            failures.push(`dt=${d.dataType}: isDataValid(0,sampleCount) 应 false`);
+          }
+        }
+      };
+
+      try {
+        const ok = await p!.startDataNotification();
+        ctx.assert(ok === true, 'startDataNotification 应返回 true');
+        await ctx.sleep(10000);
+        // 停流前采样：第一包（未 clone）是否已被覆盖而 stale。
+        stale = firstBatch ? firstBatch.isDataValid() === false : false;
+      } finally {
+        p!.onSensorNotifyData = () => {};
+        await p!.stopDataNotification();
+        await p!.disconnect();
+      }
+
+      ctx.assert(stats.size > 0, '未收到任何数据流');
+      ctx.assert(!!firstBatch, '未收到任何批次');
+      ctx.assert(failures.length === 0, failures.join('; '));
+      ctx.assert(stale, '录制 10s 后第一包应已 stale（isDataValid() 应为 false）');
+
+      const parts = Array.from(stats.entries())
+        .sort((a, b) => a[0] - b[0])
+        .map(([dt, s]) => `dt${dt}(ch=${s.ch},batches=${s.batches},samples=${s.samples})`);
+      return `fresh=ok stale=${stale} streams=[${parts.join(' ')}]`;
     },
   },
   {
@@ -281,8 +438,13 @@ export const dataflowCases: TestCase[] = [
       ctx.assert(typeof d.startTimeStamp === 'number', 'startTimeStamp');
       ctx.assert(typeof d.delay === 'number', 'delay');
       ctx.assert(typeof d.startTimeSec === 'number', 'startTimeSec');
+      ctx.assert(typeof d.sampleCount === 'number', 'sampleCount');
+      ctx.assert(typeof d.channelMask === 'bigint', 'channelMask');
+      ctx.log(
+        `deviceMac=${d.deviceMac} deviceName=${d.deviceName} startSampleIndex=${d.startSampleIndex} lostPackageCount=${d.lostPackageCount} startTimeStamp=${d.startTimeStamp} delay=${d.delay} startTimeSec=${d.startTimeSec} sampleCount=${d.sampleCount} channelMask=${d.channelMask}`,
+      );
       await p!.disconnect();
-      return `mac=${d.deviceMac} lost=${d.lostPackageCount}`;
+      return `deviceMac=${d.deviceMac} deviceName=${d.deviceName} startSampleIndex=${d.startSampleIndex} lostPackageCount=${d.lostPackageCount} startTimeStamp=${d.startTimeStamp} delay=${d.delay} startTimeSec=${d.startTimeSec} sampleCount=${d.sampleCount} channelMask=${d.channelMask}`;
     },
   },
   {
@@ -482,24 +644,117 @@ export const dataflowCases: TestCase[] = [
     title: '实测采样率与标称一致',
     chapter: '03_数据流',
     priority: 'P1',
-    mode: 'semi-auto',
-    steps: ['保持设备稳定连接并起流 ≥10s，观察采样率无掉速。'],
+    mode: 'auto',
     run: async (ctx) => {
       const p = await ctx.requireTarget();
       ctx.assert(!!p, '目标设备未找到');
       await ctx.prepare(p!);
-      let batches = 0;
-      const handler = () => {
-        batches += 1;
+
+      const info = await ctx.fetchDeviceInfo(p!);
+      // 设备支持 EEG 时确保开启，保证多通道覆盖尤其包含 EEG。
+      if (info && info.EegChannelCount > 0) {
+        try {
+          await p!.setParam('NTF_EEG', 'ON');
+        } catch {
+          // 忽略：可能默认已开或开关名不同。
+        }
+      }
+
+      const DURATION_MS = 10000;
+      const DURATION_SEC = DURATION_MS / 1000;
+      const TOL_PCT = 5; // 标称值 ±5%
+
+      // 按 dataType 分桶，逐通道累计样本索引范围与绝对时间戳范围，避免只测 ch0。
+      const streams = new Map<
+        number,
+        {
+          rate: number;
+          channels: number;
+          ch: { idxMin: number; idxMax: number; absMin: number; absMax: number; valid: number }[];
+        }
+      >();
+
+      const ensureStream = (d: SensorData) => {
+        let s = streams.get(d.dataType);
+        if (!s) {
+          s = { rate: d.sampleRate, channels: d.channelCount, ch: [] };
+          streams.set(d.dataType, s);
+        }
+        while (s.ch.length < d.channelCount) {
+          s.ch.push({
+            idxMin: Infinity,
+            idxMax: -Infinity,
+            absMin: Infinity,
+            absMax: -Infinity,
+            valid: 0,
+          });
+        }
+        for (let c = 0; c < d.channelCount; c++) {
+          const st = s.ch[c];
+          for (let si = 0; si < d.sampleCount; si++) {
+            if (!d.isDataValid(c, si)) continue;
+            const idx = d.getSampleIndex(c, si);
+            const abs = d.getAbsTimeStampInSec(c, si);
+            if (idx < st.idxMin) st.idxMin = idx;
+            if (idx > st.idxMax) st.idxMax = idx;
+            if (abs > 0) {
+              if (abs < st.absMin) st.absMin = abs;
+              if (abs > st.absMax) st.absMax = abs;
+            }
+            st.valid++;
+          }
+        }
       };
-      p!.onSensorNotifyData = handler;
-      await p!.startDataNotification();
-      await ctx.sleep(5000);
-      await p!.stopDataNotification();
-      p!.onSensorNotifyData = () => {};
-      ctx.assert(batches > 0, '5s 内未收到数据');
-      await p!.disconnect();
-      return `batches=${batches} in 5s`;
+
+      p!.onSensorNotifyData = (_s, list) => {
+        for (const d of list) ensureStream(d);
+      };
+      try {
+        const ok = await p!.startDataNotification();
+        ctx.assert(ok === true, 'startDataNotification 应返回 true');
+        await ctx.sleep(DURATION_MS);
+      } finally {
+        p!.onSensorNotifyData = () => {};
+        await p!.stopDataNotification();
+        await p!.disconnect();
+      }
+
+      ctx.assert(streams.size > 0, '未收到任何数据流');
+
+      const parts: string[] = [];
+      for (const [dt, s] of Array.from(streams.entries()).sort((a, b) => a[0] - b[0])) {
+        const chSummary: string[] = [];
+        let pass = s.ch.length > 0;
+        for (let c = 0; c < s.ch.length; c++) {
+          const st = s.ch[c];
+          if (st.valid === 0 || st.idxMax <= st.idxMin) {
+            pass = false;
+            chSummary.push(`ch${c}:no-data`);
+            continue;
+          }
+          const spanSamples = st.idxMax - st.idxMin;
+          const spanSec = st.absMax > st.absMin ? st.absMax - st.absMin : DURATION_SEC;
+          const measured = spanSamples / spanSec;
+          const dev = s.rate > 0 ? ((measured - s.rate) / s.rate) * 100 : NaN;
+          const ok = s.rate > 0 && Math.abs(dev) <= TOL_PCT;
+          pass = pass && ok;
+          chSummary.push(
+            `ch${c}:${measured.toFixed(1)}Hz${Number.isFinite(dev) ? `(${dev >= 0 ? '+' : ''}${dev.toFixed(1)}%)` : ''}`,
+          );
+        }
+        ctx.assert(pass, `dataType=${dt} 实测采样率与标称 ${s.rate}Hz 偏差超 ±5%：[${chSummary.join(' ')}]`);
+        parts.push(`dt${dt}(rate=${s.rate},ch=${s.channels}) ${chSummary.join(' ')}`);
+      }
+
+      // 设备声明支持 EEG 时必须覆盖到 EEG 流。
+      if (info && info.EegChannelCount > 0) {
+        ctx.assert(
+          streams.has(DataType.NTF_EEG),
+          `设备支持 EEG 但未收到 EEG 流（收到 dataTypes=[${Array.from(streams.keys()).join(',')}]）`,
+        );
+      }
+
+      return `[${parts.join('; ')}]${info && info.EegChannelCount > 0 ? ' EEG=covered' : ''}`;
     },
   },
   {
@@ -508,22 +763,106 @@ export const dataflowCases: TestCase[] = [
     chapter: '03_数据流',
     priority: 'P1',
     mode: 'semi-auto',
-    steps: ['起流持续（测试值 30s，正式按需 1800s），观察数据持续无中断。'],
+    steps: ['起流持续 2 分钟（120s，正式按需 1800s），观察数据持续无中断、各通道均有数据、无异常丢包。'],
     run: async (ctx) => {
       const p = await ctx.requireTarget();
       ctx.assert(!!p, '目标设备未找到');
       await ctx.prepare(p!);
-      let batches = 0;
-      p!.onSensorNotifyData = () => {
-        batches += 1;
+
+      const DURATION_MS = 120000;
+
+      // 按 dataType 分桶，逐通道统计 batch 数、有效样本数与丢包样本数。
+      const streams = new Map<
+        number,
+        {
+          rate: number;
+          channelCount: number;
+          batches: number;
+          lostPackageMax: number;
+          ch: { enabled: boolean; batches: number; samples: number; lost: number }[];
+        }
+      >();
+
+      p!.onSensorNotifyData = (_s, list) => {
+        for (const d of list) {
+          let s = streams.get(d.dataType);
+          if (!s) {
+            s = {
+              rate: d.sampleRate,
+              channelCount: d.channelCount,
+              batches: 0,
+              lostPackageMax: -1,
+              ch: [],
+            };
+            streams.set(d.dataType, s);
+          }
+          while (s.ch.length < d.channelCount) {
+            s.ch.push({ enabled: false, batches: 0, samples: 0, lost: 0 });
+          }
+          s.batches++;
+          if (d.lostPackageCount > s.lostPackageMax) {
+            s.lostPackageMax = d.lostPackageCount;
+          }
+          if (!d.isDataValid()) {
+            continue;
+          }
+          for (let ch = 0; ch < d.channelCount; ch++) {
+            if (!d.isChannelEnabled(ch)) continue;
+            const st = s.ch[ch];
+            st.enabled = true;
+            let anyValid = false;
+            for (let i = 0; i < d.sampleCount; i++) {
+              if (!d.isDataValid(ch, i)) continue;
+              anyValid = true;
+              if (d.isLost(ch, i)) {
+                st.lost++;
+              } else {
+                st.samples++;
+              }
+            }
+            if (anyValid) st.batches++;
+          }
+        }
       };
-      await p!.startDataNotification();
-      await ctx.sleep(30000);
-      await p!.stopDataNotification();
-      p!.onSensorNotifyData = () => {};
-      ctx.assert(batches > 0, '30s 内未收到数据');
-      await p!.disconnect();
-      return `batches=${batches} in 30s`;
+
+      try {
+        const ok = await p!.startDataNotification();
+        ctx.assert(ok === true, 'startDataNotification 应返回 true');
+        await ctx.sleep(DURATION_MS);
+      } finally {
+        p!.onSensorNotifyData = () => {};
+        await p!.stopDataNotification();
+        await p!.disconnect();
+      }
+
+      ctx.assert(streams.size > 0, '2 分钟内未收到任何数据流');
+
+      const parts: string[] = [];
+      let totalLost = 0;
+      for (const [dt, s] of Array.from(streams.entries()).sort((a, b) => a[0] - b[0])) {
+        ctx.assert(s.batches > 0, `dataType=${dt} 2 分钟内未收到批次`);
+        const chSummary: string[] = [];
+        let allEnabledHaveBatches = true;
+        for (let c = 0; c < s.ch.length; c++) {
+          const st = s.ch[c];
+          totalLost += st.lost;
+          if (st.enabled && st.batches === 0) {
+            allEnabledHaveBatches = false;
+          }
+          chSummary.push(`ch${c}(b=${st.batches},s=${st.samples},lost=${st.lost}${st.enabled ? '' : ',off'})`);
+        }
+        ctx.assert(
+          allEnabledHaveBatches,
+          `dataType=${dt} 存在启用的通道但未收到任何批次数据：[${chSummary.join(' ')}]`,
+        );
+        parts.push(
+          `dt${dt}(rate=${s.rate},ch=${s.channelCount},batches=${s.batches},lostPackageMax=${s.lostPackageMax}) ${chSummary.join(' ')}`,
+        );
+      }
+
+      ctx.log(`DATA-PERF-002 2min 汇总 totalLostSamples=${totalLost} 流=[${parts.join('; ')}]`);
+
+      return `totalLostSamples=${totalLost}; [${parts.join('; ')}]`;
     },
   },
   {

@@ -134,6 +134,16 @@ export const asyncCases: TestCase[] = [
       ctx.assert(!!p, '目标设备未找到');
       await ctx.prepare(p!);
 
+      // 诊断：worklets 原生绑定入口（__synchronisdkUseWorkletRuntime）是否已安装。
+      // 若 SDK 未以 SEN_RN_WITH_WORKLETS 编译，或原生未调用 installWorkletBinding，该全局不是函数，
+      // useWorkletRuntime 会直接返回 false。
+      const useWorkletGlobal = (globalThis as unknown as Record<string, unknown>)[
+        '__synchronisdkUseWorkletRuntime'
+      ];
+      ctx.log(
+        `[ASYNC-FUNC-004] __synchronisdkUseWorkletRuntime 类型 = ${typeof useWorkletGlobal}`,
+      );
+
       const runtime = createWorkletRuntime({
         name: 'async-test-worklet',
         initializer: () => {
@@ -141,6 +151,7 @@ export const asyncCases: TestCase[] = [
           (globalThis as unknown as { __asyncTestBatchCount: number }).__asyncTestBatchCount = 0;
         },
       });
+      ctx.log('[ASYNC-FUNC-004] createWorkletRuntime 完成');
 
       let bound = false;
       let unbound: boolean | null = null;
@@ -149,6 +160,9 @@ export const asyncCases: TestCase[] = [
       let jsBatchesAfterUnbind = 0;
       try {
         bound = p!.useWorkletRuntime(runtime, createSerializable(workletOnData) as object);
+        ctx.log(
+          `[ASYNC-FUNC-004] useWorkletRuntime(runtime, onData) -> ${JSON.stringify(bound)} (type=${typeof bound})`,
+        );
         ctx.assert(
           bound === true,
           `绑定 worklet 应返回 true，实际返回 ${JSON.stringify(bound)} (type=${typeof bound})`,
@@ -157,12 +171,17 @@ export const asyncCases: TestCase[] = [
         p!.onSensorNotifyData = () => {
           jsBatchesWhileBound += 1;
         };
-        ctx.assert(await p!.startDataNotification(), 'startDataNotification() returned false');
+        const started = await p!.startDataNotification();
+        ctx.log(`[ASYNC-FUNC-004] 绑定后 startDataNotification -> ${started}`);
+        ctx.assert(started, 'startDataNotification() returned false');
         await ctx.sleep(2000);
         await p!.stopDataNotification();
         p!.onSensorNotifyData = noop;
 
         workletBatches = await runOnRuntimeAsync(runtime, readWorkletBatchCount);
+        ctx.log(
+          `[ASYNC-FUNC-004] 绑定期间 workletBatches=${workletBatches}, jsBatchesWhileBound=${jsBatchesWhileBound}`,
+        );
         ctx.assert(workletBatches > 0, `绑定后 worklet 应收到数据，实际 ${workletBatches} 批`);
         ctx.assert(
           jsBatchesWhileBound === 0,
@@ -171,18 +190,24 @@ export const asyncCases: TestCase[] = [
       } finally {
         p!.onSensorNotifyData = noop;
         unbound = p!.useWorkletRuntime(null);
+        ctx.log(
+          `[ASYNC-FUNC-004] useWorkletRuntime(null) 解绑 -> ${JSON.stringify(unbound)} (type=${typeof unbound})`,
+        );
       }
 
       p!.onSensorNotifyData = () => {
         jsBatchesAfterUnbind += 1;
       };
-      await p!.startDataNotification();
+      const started2 = await p!.startDataNotification();
+      ctx.log(`[ASYNC-FUNC-004] 解绑后 startDataNotification -> ${started2}`);
       await ctx.sleep(2000);
       await p!.stopDataNotification();
       p!.onSensorNotifyData = noop;
+      ctx.log(`[ASYNC-FUNC-004] 解绑后 jsBatchesAfterUnbind=${jsBatchesAfterUnbind}`);
       ctx.assert(jsBatchesAfterUnbind > 0, `解绑后 JS 线程应收到数据，实际 ${jsBatchesAfterUnbind} 批`);
 
       await p!.disconnect();
+      ctx.log('[ASYNC-FUNC-004] 通过: 绑定期间数据进 worklet，解绑后数据回 JS 线程');
       return `bound=${bound}, unbound=${JSON.stringify(unbound)}, workletBatches=${workletBatches}, jsWhileBound=${jsBatchesWhileBound}, jsAfterUnbind=${jsBatchesAfterUnbind}`;
     },
   },

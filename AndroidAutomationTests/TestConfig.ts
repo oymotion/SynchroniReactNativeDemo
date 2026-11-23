@@ -1,10 +1,37 @@
 import type { BLEDevice } from '@synchroni/synchroni_sdk_react_native';
+import { Platform } from 'react-native';
+import RNFS from 'react-native-fs';
 
 /**
  * 自动化测试目标设备与通用参数配置。
  * 对应 Android SDK 的 TestConfig：MAC 精确匹配优先，广播名后四位 identity 兜底。
  * 修改 TARGET_MAC / TARGET_IDENTITY 以适配当前待测设备，不硬编码型号名。
  */
+/**
+ * Bin 文件在设备上的绝对路径（按平台维护）。
+ * - Android：公共 Documents（all-files access）`/storage/emulated/0/Documents/sensorsdklog`
+ * - iOS：文件 App「Pad > SynchroniReactNativeDemo > sensorsdklog > James」
+ *   （`RNFS.DocumentDirectoryPath` 即 app 的 Documents 目录）
+ */
+const BIN_DIR =
+  Platform.OS === 'android'
+    ? '/storage/emulated/0/Documents/sensorsdklog'
+    : `${RNFS.DocumentDirectoryPath}/sensorsdklog/James`;
+
+const BIN_FILES =
+  Platform.OS === 'android'
+    ? {
+        single: `${BIN_DIR}/multi_1794826218381_0.bin`,
+        multi: [
+          `${BIN_DIR}/multi_1794826218381_0.bin`,
+          `${BIN_DIR}/multi_1794826218381_1.bin`,
+        ],
+      }
+    : {
+        single: `${BIN_DIR}/test_1.bin`,
+        multi: [`${BIN_DIR}/test_1.bin`, `${BIN_DIR}/test_2.bin`],
+      };
+
 export const TestConfig = {
   /** 已知精确 MAC（大写/小写均可），用于精确匹配；不知道时留 undefined 走 identity 兜底。 */
   TARGET_MAC: 'BC:93:2A:3F:84:F9' as string | undefined,
@@ -47,19 +74,16 @@ export const TestConfig = {
 
   /**
    * 待测 .bin 文件在设备上的绝对路径（用于 Bin 相关用例）。
-   * 可先通过 Demo 导出 bin，再填到这里；留 undefined 时 Bin 用例记 SKIP。
+   * 由上方 BIN_FILES 按平台选取；留 undefined 时 Bin 用例记 SKIP。
    */
-  BIN_PATH: '/storage/emulated/0/Documents/sensorsdklog/multi_1794826218381_0.bin' as string | undefined,
+  BIN_PATH: BIN_FILES.single as string | undefined,
 
   /**
    * 多设备同步回放用例（MULTI-FUNC-003）使用的预录 bin，两台设备各一个（设备上绝对路径）。
    * 由 MULTI-FUNC-003-REC 录制后把打印出的路径填到这里；
    * 注意：回放必须在「全新 session」执行（本 session 若已连过真机，原生 replay 会返回 null）。
    */
-  MULTI_BIN_PATHS: [
-    '/storage/emulated/0/Documents/sensorsdklog/multi_1794826218381_0.bin',
-    '/storage/emulated/0/Documents/sensorsdklog/multi_1794826218381_1.bin',
-  ] as string[],
+  MULTI_BIN_PATHS: BIN_FILES.multi as string[],
 
   /** 目标设备匹配：MAC 精确 > 广播名后四位 identity。 */
   matchesTarget(device: BLEDevice): boolean {

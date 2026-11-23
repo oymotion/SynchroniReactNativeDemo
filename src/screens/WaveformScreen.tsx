@@ -181,7 +181,7 @@ export default function WaveformScreen({ visible }: { visible: boolean }) {
 
 const styles = StyleSheet.create({
   container: {
-    backgroundColor: '#000000',
+    backgroundColor: '#3F4167',
     flex: 1,
   },
   content: {
@@ -195,7 +195,7 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
   },
   segment: {
-    backgroundColor: '#2c2c2e',
+    backgroundColor: '#3F4167',
     borderRadius: 4,
     margin: 2,
     paddingHorizontal: 8,

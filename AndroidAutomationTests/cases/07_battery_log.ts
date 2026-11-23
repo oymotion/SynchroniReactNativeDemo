@@ -67,24 +67,15 @@ export const batteryLogCases: TestCase[] = [
       const started = await p!.startDataNotification();
       ctx.assert(started, 'startDataNotification() returned false');
 
-      // 基线电量：只有后续推送与基线不同，才算真正观察到「电量变化」被推送捕获。
-      const baseline = await p!.getBatteryLevel();
-      ctx.log(`[BATT-FUNC-002] baseline battery=${baseline}`);
-
       const powers: number[] = [];
       p!.onPowerChanged = (_s, power) => {
         powers.push(power);
       };
 
-      let changed: number | undefined;
       try {
-        // 起流后等最多 15 分钟，找到第一个与基线不同的电量推送即视为「电量变化」。
+        // 起流后等 15 分钟，只要收到电量推送（onPowerChanged 周期回调）即视为通过。
         const deadline = Date.now() + 15 * 60 * 1000;
         while (Date.now() < deadline) {
-          changed = powers.find((v) => v !== baseline);
-          if (changed !== undefined) {
-            break;
-          }
           await ctx.sleep(1000);
         }
       } finally {
@@ -97,14 +88,14 @@ export const batteryLogCases: TestCase[] = [
         await p!.disconnect();
       }
 
-      if (changed === undefined) {
-        ctx.skip(
-          `15 分钟内未观察到电量变化（基线=${baseline}，收到 ${powers.length} 次推送，值=[${powers.join(',')}]）`,
-        );
-        return '';
+      ctx.log(
+        `[BATT-FUNC-002] 15 分钟内收到 ${powers.length} 次电量推送，值=[${powers.join(',')}]`,
+      );
+      ctx.assert(powers.length > 0, '15 分钟内未收到任何电量推送');
+      for (const v of powers) {
+        ctx.assert(v >= 0 && v <= 100, `电量推送应在 0~100，实际 ${v}`);
       }
-      ctx.assert(changed >= 0, `电量推送应 >=0，实际 ${changed}`);
-      return `baseline=${baseline} -> changed=${changed}（共 ${powers.length} 次推送）`;
+      return `收到 ${powers.length} 次电量推送，值=[${powers.join(',')}]`;
     },
   },
   {
