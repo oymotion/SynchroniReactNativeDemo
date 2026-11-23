@@ -2788,10 +2788,12 @@ export class DemoController {
     }
     const parts: string[] = [];
     for (const [type, label] of RATE_LABEL_ORDER) {
-      const lost = st.lostCounts.get(type);
-      if (lost === undefined) {
+      // 只显示收到过数据的 type（以 expectedRates 为准），丢包数缺省补 0：
+      // Android native 可能不填充 lostPackageCount，导致 lostCounts 恒空、显示 "--"。
+      if (st.expectedRates.get(type) === undefined) {
         continue;
       }
+      const lost = st.lostCounts.get(type) ?? 0;
       parts.push(`${label} ${lost}`);
     }
     return parts.length > 0
