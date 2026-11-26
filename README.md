@@ -182,6 +182,11 @@ SensorControllerInstance.onEnableChanged = (enabled: boolean) => {
   //bluetooth adapter turned on/off; set undefined to unsubscribe
 };
 
+//actual scan activity, failures (including no free dongle), and retry recovery
+SensorControllerInstance.onScanStateChange = (isScanning: boolean, errorMsg: string) => {
+  //set undefined to unsubscribe
+};
+
 ```
 
 ## 2. Start scan
@@ -190,7 +195,12 @@ Use `public async startScan(periodInMs: number): Promise<boolean>` to start scan
 ```js
 const success = await SensorControllerInstance.startScan(6000)
 ```
-returns true if start scan success, periodInMS means onScanResult will be called every periodInMS, the SDK clamps the period to [2000, 30000] ms (on Android a period below 6000 ms only logs a warning)
+Returns true if the scan starts successfully. `periodInMs` sets the periodic
+summary interval, not a callback throttle. `onScanResult` fires immediately
+when a new device is discovered to minimize discovery latency, and again each
+period with the current non-empty device list (including RSSI-only updates).
+Empty periodic summaries are skipped. The SDK clamps the period to
+[2000, 30000] ms (on Android a period below 6000 ms only logs a warning).
 
 ## 3. Stop scan
 
@@ -296,6 +306,11 @@ await SensorControllerInstance.getParam('DEBUG_ENABLED'); // -> "True" / "False"
 // both are async and resolve the SDK's answer string ("OK" / value /
 // "Error: ..."); consecutive calls keep their call order.
 
+// Optional capture controls:
+await SensorControllerInstance.setParam('DEFAULT_BIN_RECORDER_ENABLED', 'True');
+await SensorControllerInstance.setParam('BIN_RECORDER_MIN_FREE_PERCENT', '0');
+await SensorControllerInstance.setParam('TRANSLATE_IMU', 'True');
+
 SensorControllerInstance.log('started capture', 'I'); // app line in the SDK log
 sensorProfile.log('marker', 'W'); // routed to the device's log channel
 // level: 'D'/'I'/'W'/'E' (default 'I'); 'D' needs DEBUG_ENABLED=True
@@ -303,9 +318,11 @@ sensorProfile.log('marker', 'W'); // routed to the device's log channel
 
 ## 14. Bin capture replay / parse
 
-The native SDK records raw BLE traffic to `.bin` files (see
-`setParam("DEBUG_BLE_DATA_PATH", "True")`). A capture can be replayed
-through the normal data pipeline or parsed offline to CSV.
+Default session bin recording is off. Set the controller parameter
+`DEFAULT_BIN_RECORDER_ENABLED` to `"True"` for the default temporary capture,
+or set the profile parameter `DEBUG_BLE_DATA_PATH` to enable capture directly
+at the requested export path (which takes precedence). A capture can be
+replayed through the normal data pipeline or parsed offline to CSV.
 
 ```js
 const info = await SensorControllerInstance.getBinFileInfo(binPath);
@@ -373,7 +390,13 @@ Ready and inited. After each start round the SDK validates the dispersion
 (max − min) of the devices' first-packet delays; if it exceeds
 `maxDelayDispersionMs` (pass a negative value to skip the check), any device
 produces no first packet in time, or any start fails, all devices are
-stopped and the round retries (up to `maxAttempts`, default 3).
+stopped and the round retries (up to `maxAttempts`, default 3). Each failed
+retry doubles a non-negative dispersion threshold.
+
+With `timeoutMs <= 0` (the default), same-model devices use 30 s and 3
+attempts, with a 5 ms threshold on dongle backends and no threshold on OS BLE
+backends; mixed or unknown models use 60 s, 5 attempts and no threshold. A
+positive timeout preserves the caller's threshold and attempt count.
 
 `multiStopDataNotification(profiles, timeoutMs?)` is the stop counterpart;
 devices that are not streaming count as successful.
@@ -536,7 +559,7 @@ export type DeviceInfo = {
   Spo2SampleRate: number;
   QuatSampleRate: number;
   EulerSampleRate: number;
-  MagAngleSampleRate: number;
+  AngleSampleRate: number;
   ImpeSampleRate: number;
   EmgMaxSampleRate: number; // device-reported maximum sample rates
   EegMaxSampleRate: number; // (0 = not reported)
@@ -549,6 +572,8 @@ export type DeviceInfo = {
   EcgGain: number;
   GestChannelCount: number; // gesture stream (0 = no gesture capability)
   GestSampleRate: number;
+  MagChannelCount: number; // 3-axis magnetometer (0 = no MAG stream)
+  MagSampleRate: number;
   Backend: string; // BLE backend the link runs on ("" = unknown)
 };
 ```
@@ -727,9 +752,10 @@ If the key is not supported, the result starts with `"Error"`.
 
 Use `public async setParam(key: string, value: string): Promise<string>` to set parameter of sensor profile. Please call after device in 'Ready' state.
 
-If the device is already streaming when you change an `NTF_*`, `FILTER_*` or
-sample-rate key, the SDK restarts the data notification so the new setting
-takes effect immediately.
+Changing an `NTF_*` key while streaming restarts the data notification so the
+new setting takes effect immediately. `FILTER_*` keys apply on the fly without
+interrupting the stream. Sample-rate writes stop the stream before the setting
+command and restore it afterwards.
 
 Below is available key and value:
 
@@ -738,61 +764,45 @@ Below is available key and value:
 result = await sensorProfile.setParam("NTF_EMG", "ON")
 result = await sensorProfile.setParam("NTF_EEG", "ON")
 result = await sensorProfile.setParam("NTF_ECG", "ON")
-result = await sensorProfile.setParam("NTF_IMU", "ON")   // aggregated acc/gyro/euler/quat stream
+result = await sensorProfile.setParam("NTF_IMU", "ON")   // all ACC/GYRO/EULER/QUAT streams together
 result = await sensorProfile.setParam("NTF_BRTH", "ON")
 result = await sensorProfile.setParam("NTF_GEST", "ON")  // gesture result; on legacy EMG
                                                          // devices NTF_GEST and NTF_EMG are
                                                          // mutually exclusive
 result = await sensorProfile.setParam("NTF_IMPEDANCE", "ON")
+result = await sensorProfile.setParam("NTF_ANGLE", "ON")
 result = await sensorProfile.setParam("NTF_PPG", "ON")
+result = await sensorProfile.setParam("NTF_PPG_RAW", "ON") // alias of NTF_PPG
 result = await sensorProfile.setParam("NTF_SPO2", "ON")
 
 // Firmware filter toggles
 result = await sensorProfile.setParam("FILTER_50HZ", "ON")
-// set 50Hz notch filter to ON or OFF, result is "OK" if succeed
-
 result = await sensorProfile.setParam("FILTER_60HZ", "ON")
-// set 60Hz notch filter to ON or OFF, result is "OK" if succeed
-
 result = await sensorProfile.setParam("FILTER_HPF", "ON")
-// set 0.5Hz hpf filter to ON or OFF, result is "OK" if succeed
-
 result = await sensorProfile.setParam("FILTER_LPF", "ON")
-// set 80Hz lpf filter to ON or OFF, result is "OK" if succeed
 
 // EEG/ECG sample rate (bound together on devices that have both)
 result = await sensorProfile.setParam("EEG_SAMPLE_RATE", "500")
-// the value must be one of the device-reported selectable rates (see
-// getParam("EEG_SAMPLE_RATE_LIST")); an unsupported value returns an
-// "Error: ..." string
-
-// EMG sample rate (new EMG devices only); validated against
-// getParam("EMG_SAMPLE_RATE_LIST")
+// Each rate is validated against its <KEY>_LIST capability query.
 result = await sensorProfile.setParam("EMG_SAMPLE_RATE", "500")
-
-// IMU sample rate (only devices answering the extended IMU capability
-// query); validated against getParam("IMU_SAMPLE_RATE_LIST")
 result = await sensorProfile.setParam("IMU_SAMPLE_RATE", "100")
-
-// PPG sample rate (PPG devices only); validated against
-// getParam("PPG_SAMPLE_RATE_LIST")
 result = await sensorProfile.setParam("PPG_SAMPLE_RATE", "50")
 
-// NeuCir remote control (NeuCir devices only)
-result = await sensorProfile.setParam("NEUCIR_SET_MODE", "APP_REMOTE")
-result = await sensorProfile.setParam("NEUCIR_APP_CONTROL", "OPEN")   // OPEN / CLOSE / STOP
+// Legacy raw-signal EMG only: "8" / "12" / "12:<batch_len>"
+result = await sensorProfile.setParam("EMG_RESOLUTION", "12")
 
 result = await sensorProfile.setParam("DEBUG_BLE_DATA_PATH", "d:/temp/test.bin")
-//# set the bin export path, result is "OK" if succeed;
 // "True" exports to {DeviceName}_data_YYYYMMDD_HHMMSS.bin in the SDK log
 // directory (see the "LOG_PATH" controller parameter), "False" or ""
-// disables the export.
-// please give an absolute path and make sure it is valid and writeable by yourself
+// disables the export; an absolute path writes directly to that file.
 
 result = await sensorProfile.setParam("DEBUG_LOG_PATH", "True")
 // enable this profile's own log file ({DeviceName}_log_YYYYMMDD_HHMMSS.txt
 // in the SDK log directory), or pass an absolute custom path instead of
 // "True"; "False" or "" disables it
+
+// Flush pending bin capture and SDK log records; the value is ignored.
+result = await sensorProfile.setParam("FLUSH_BLE_DATA", "")
 ```
 
 setParam rejects with the native error message when the parameter is
@@ -803,10 +813,10 @@ unknown or the write fails — wrap it in try/catch.
 The `sensorProfile.autoReconnect` property (enabled by default) controls
 both automatic link reconnection and session recovery after an abnormal
 disconnect. Assign `false` to cancel pending reconnection and recovery and to
-prevent later automatic reconnection while disabled; `isReconnecting` becomes
-`false` and stays false while the switch is disabled. While enabled and the
-device was streaming, the SDK automatically reconnects, re-runs `init()` with
-the previous arguments, re-applies the `setParam` values from the previous
+prevent later automatic reconnection while disabled; `isAutoReconnecting`
+becomes `false` and stays false while the switch is disabled. While enabled and
+the device was streaming, the SDK automatically reconnects, re-runs `init()`
+with the previous arguments, re-applies the `setParam` values from the previous
 streaming session (in the order they were set) and restarts the data
 notification. Recovery progress is reported through `onStateChange`. Explicit
 user calls (`connect()`, `disconnect()`, `stopDataNotification()`) cancel a
@@ -814,11 +824,14 @@ pending resume.
 
 ```js
 sensorProfile.autoReconnect = false; // opt out
+const recovering = sensorProfile.isAutoReconnecting;
 ```
 
-Reading the property resolves the current flag value
+Reading `autoReconnect` resolves the current flag value
 (`Promise<boolean>`; enabled by default); the promise rejects when the
-device is unknown to the SDK.
+device is unknown to the SDK. The synchronous `isAutoReconnecting` getter
+reports pending or active recovery and returns false after completion,
+cancellation, or reconnect-budget exhaustion.
 
 ```js
 const enabled = await sensorProfile.autoReconnect;
