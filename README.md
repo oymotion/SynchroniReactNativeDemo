@@ -4,14 +4,8 @@ Synchroni sdk for react native
 ## Brief
 Synchroni SDK is the software development kit for developers to access Synchroni products.
 
-## Native layer
+This demo uses `@synchroni/synchroni_sdk_react_native` `^1.5.0`.
 
-The native bridges are built on the SensorSDKCXX C++ SDK (flat C API,
-`sen_capi`): Android ships `libsensor.so` + a C++ JNI glue
-(`android/src/main/cpp/`), iOS links a static `sensor.xcframework` and
-calls the C API from Objective-C++ (`ios/Synchronisdk.mm`). Prebuilt
-artifacts are vendored under `third_party/sensorcxx/` — see
-`AGENTS.md` ("Repository layout") for provenance and update steps.
 
 ## Migration notes (v1.1.1)
 
@@ -117,20 +111,6 @@ SensorSDKCXX language bindings (Python/C#/Qt demo), with no aliases kept:
   (class) is exported instead.
 - Android `minSdkVersion` is now 26 (required by the C++ BLE backend).
 
-## Architecture & Protocol Reference
-
-See [ARCHITECTURE_DIGEST.md](ARCHITECTURE_DIGEST.md) for a detailed analysis of the SDK covering:
-
-- Layer architecture (JS → Native Bridge → closed-source BLE SDK)
-- GATT service and characteristic UUIDs
-- Full binary command/response packet formats for EEG, ECG, impedance, battery, and device info
-- BLE connection sequence and data flow
-- Known issues, architecture concerns, and React Native New Architecture alignment
-
-## Contributing
-
-See the [contributing guide](CONTRIBUTING.md) to learn how to contribute to the repository and the development workflow.
-
 ## License
 
 MIT
@@ -142,7 +122,7 @@ Made with [create-react-native-library](https://github.com/callstack/react-nativ
 ## Installation
 
 ```sh
-yarn add  @synchroni/synchroni_sdk_react_native
+yarn add @synchroni/synchroni_sdk_react_native@^1.5.0
 ```
 
 ## 1. Permission 
@@ -872,8 +852,8 @@ Filter setting will be reset to default after reboot.
 
 ## Example app
 
-The `example/` app demonstrates the full SDK workflow on three tabs
-(Devices / Waveforms / Bio):
+This repository is the example app. It demonstrates the full SDK workflow on
+three tabs (Devices / Waveforms / Bio):
 
 - **Devices** — scan, connect, and manage sensors. The device list keeps a
   connected device visible with its current state (connected / streaming)
@@ -888,4 +868,12 @@ The app also supports toggling the device's filters and notification
 channels, recording and replaying `.bin` captures, and automatic session
 recovery after an unexpected disconnect.
 
-See `example/README.md` for how to run it.
+Install dependencies and run the app from the repository root:
+
+```sh
+yarn install
+yarn android
+yarn ios
+```
+
+See `package.json` for all available scripts.
